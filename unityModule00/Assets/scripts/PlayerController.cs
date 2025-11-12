@@ -172,6 +172,6 @@ public class PlayerController : MonoBehaviour
         {
             GameManager.Instance.TriggerLevelComplete();
         }
-        Destroy(gameObject, 2f);
+        Destroy(gameObject, 4f);
     }
 }
