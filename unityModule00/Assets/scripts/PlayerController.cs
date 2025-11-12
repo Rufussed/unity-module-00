@@ -9,14 +9,11 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private float moveForce = 20f;
     [SerializeField] private float brakeForce = 10f;
     [SerializeField] private float jumpForce = 7.5f;
-    [SerializeField] private Transform groundCheck;
     [SerializeField] private float groundCheckRadius = 0.2f;
-    [SerializeField] private LayerMask groundMask = ~0; // default to all layers unless overridden
     [SerializeField] private float fallResetHeight = 0f;
     [SerializeField] private float jumpVelocityThreshold = 0.1f;
     [SerializeField] private bool brakeWhileGrounded = false;
     [SerializeField] private bool brakeWhileAirborne = true;
-    [SerializeField] private Transform respawnPoint;
     [SerializeField] private InputActionReference moveAction;
     [SerializeField] private InputActionReference jumpAction;
 
@@ -24,19 +21,16 @@ public class PlayerController : MonoBehaviour
     private Vector2 moveInput;
     private bool jumpRequest;
     private bool isGrounded;
-    private Vector3 respawnPosition;
-    private Quaternion respawnRotation;
 
     private void Awake()
     {
         rb = GetComponent<Rigidbody>();
-        rb.freezeRotation = true;
-        CacheRespawnTransform();
+        rb.freezeRotation = true; // stops uncontrolled rolling
+        isGrounded = SampleGroundedState();
     }
 
     private void OnEnable()
     {
-        CacheRespawnTransform();
         moveAction?.action.Enable();
         jumpAction?.action.Enable();
     }
@@ -49,24 +43,56 @@ public class PlayerController : MonoBehaviour
 
     private void Update()
     {
+        ReadMoveInput();           // poll move input every frame
+        QueueJumpIfRequested();    // latch jump presses between physics ticks
+        CheckFallDeath();          // kill the player if they fell too far
+    }
+
+    private void FixedUpdate()
+    {
+        isGrounded = SampleGroundedState(); // authoritative ground read happens on physics step
+        ApplyMovementForces();              // apply acceleration or braking forces
+        ApplyJumpIfQueued();                // fire jump impulse when request is valid
+    }
+
+    private void ReadMoveInput()
+    {
         moveInput = moveAction != null
             ? moveAction.action.ReadValue<Vector2>()
             : Vector2.zero;
+    }
 
-        isGrounded = IsGrounded();
+    private void QueueJumpIfRequested()
+    {
+        if (jumpAction == null)
+        {
+            return;
+        }
 
-        if (jumpAction != null && jumpAction.action.WasPressedThisFrame() && isGrounded && Mathf.Abs(rb.linearVelocity.y) <= jumpVelocityThreshold)
+        if (jumpAction.action.WasPressedThisFrame() && isGrounded && Mathf.Abs(rb.linearVelocity.y) <= jumpVelocityThreshold)
         {
             jumpRequest = true;
         }
+    }
 
+    private void CheckFallDeath()
+    {
         if (transform.position.y < fallResetHeight)
         {
             GameOver();
         }
     }
 
-    private void FixedUpdate()
+    private bool SampleGroundedState()
+    {
+        return Physics.CheckSphere(
+            transform.position,
+            groundCheckRadius,
+            Physics.DefaultRaycastLayers,
+            QueryTriggerInteraction.Ignore);
+    }
+
+    private void ApplyMovementForces()
     {
         Vector3 move = new Vector3(moveInput.x, 0f, moveInput.y);
         float moveMagnitude = move.sqrMagnitude;
@@ -76,72 +102,50 @@ public class PlayerController : MonoBehaviour
             moveMagnitude = 1f;
         }
 
-        isGrounded = IsGrounded();
-
         if (moveMagnitude > 0f)
         {
             rb.AddForce(move * moveForce, ForceMode.Acceleration);
-        }
-        else
-        {
-            bool shouldBrake = (isGrounded && brakeWhileGrounded) || (!isGrounded && brakeWhileAirborne);
-            if (shouldBrake)
-            {
-                Vector3 horizontalVelocity = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
-                if (horizontalVelocity.sqrMagnitude > 0.0001f)
-                {
-                    rb.AddForce(-horizontalVelocity * brakeForce, ForceMode.Acceleration);
-                }
-            }
+            return;
         }
 
-        if (jumpRequest && isGrounded && Mathf.Abs(rb.linearVelocity.y) <= jumpVelocityThreshold)
+        Vector3 horizontalVelocity = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
+        ApplyBrakingForce(horizontalVelocity); // only runs when no movement input
+    }
+
+    private void ApplyBrakingForce(Vector3 horizontalVelocity)
+    {
+        bool shouldBrake = (isGrounded && brakeWhileGrounded) || (!isGrounded && brakeWhileAirborne);
+        if (!shouldBrake || horizontalVelocity.sqrMagnitude <= 0.0001f)
         {
-            Vector3 velocity = rb.linearVelocity;
-            velocity.y = 0f;
-            rb.linearVelocity = velocity;
-            rb.AddForce(Vector3.up * jumpForce, ForceMode.Impulse);
+            return;
+        }
+
+        rb.AddForce(-horizontalVelocity * brakeForce, ForceMode.Acceleration); // oppose current planar motion
+    }
+
+    private void ApplyJumpIfQueued()
+    {
+        if (!jumpRequest)
+        {
+            return;
+        }
+
+        if (!isGrounded)
+        {
             jumpRequest = false;
+            return;
         }
-        else if (jumpRequest && isGrounded == false)
+
+        if (Mathf.Abs(rb.linearVelocity.y) > jumpVelocityThreshold)
         {
             jumpRequest = false;
+            return;
         }
-    }
 
-    private bool IsGrounded()
-    {
-        Vector3 checkPosition = groundCheck != null ? groundCheck.position : transform.position;
-        int mask = groundMask.value != 0 ? groundMask.value : Physics.DefaultRaycastLayers;
-        return Physics.CheckSphere(checkPosition, groundCheckRadius, mask, QueryTriggerInteraction.Ignore);
-    }
-
-    private void CacheRespawnTransform()
-    {
-        if (respawnPoint != null)
-        {
-            respawnPosition = respawnPoint.position;
-            respawnRotation = respawnPoint.rotation;
-        }
-        else
-        {
-            respawnPosition = transform.position;
-            respawnRotation = transform.rotation;
-        }
-    }
-
-#if UNITY_EDITOR
-    private void OnValidate()
-    {
-        CacheRespawnTransform();
-    }
-#endif
-
-    private void ResetToRespawn()
-    {
-        rb.linearVelocity = Vector3.zero;
-        rb.angularVelocity = Vector3.zero;
-        transform.SetPositionAndRotation(respawnPosition, respawnRotation);
+        Vector3 velocity = rb.linearVelocity;
+        velocity.y = 0f;
+        rb.linearVelocity = velocity;
+        rb.AddForce(Vector3.up * jumpForce, ForceMode.Impulse);
         jumpRequest = false;
     }
 
@@ -166,7 +170,7 @@ public class PlayerController : MonoBehaviour
 
     private void LevelComplete()
     {
-        enabled = false; // Stop Update from running
+        enabled = false; // Stop Update from running so player can't move anymore
         Debug.Log("You made it!");
         if (GameManager.Instance != null)
         {

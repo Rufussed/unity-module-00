@@ -2,6 +2,7 @@ using System.Collections;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
+// Centralizes win/lose handling and scene reloads.
 public class GameManager : MonoBehaviour
 {
     public static GameManager Instance { get; private set; }
@@ -16,6 +17,7 @@ public class GameManager : MonoBehaviour
     private void Awake()
     {
         // Singleton pattern - only one GameManager persists across scenes
+        // this means PlayerController script can use a hard reference like GameManager.Instance.TriggerGameOver()
         if (Instance != null && Instance != this)
         {
             Destroy(gameObject);
@@ -38,25 +40,23 @@ public class GameManager : MonoBehaviour
     {
         deathCount++;
         Debug.Log($"Game Over (death #{deathCount})");
-        QueueRestart(restartDelay);
+        ScheduleRestart(restartDelay);
     }
 
     public void TriggerLevelComplete()
     {
         Debug.Log("You made it!");
-        //reset counters
-        deathCount = 0;
-        reloadCount = 0;
-        QueueRestart(levelCompleteDelay);
+        ResetRunCounters();
+        ScheduleRestart(levelCompleteDelay);
     }
 
-    private void QueueRestart(float delay)
+    private void ScheduleRestart(float delay)
     {
         if (restartRoutine != null)
         {
             StopCoroutine(restartRoutine);
         }
-        restartRoutine = StartCoroutine(RestartAfterDelay(delay));
+        restartRoutine = StartCoroutine(RestartAfterDelay(delay)); // ensure only one restart timer runs
     }
 
     private IEnumerator RestartAfterDelay(float delay)
@@ -64,8 +64,19 @@ public class GameManager : MonoBehaviour
         yield return new WaitForSeconds(delay);
         reloadCount++;
         Debug.Log($"Play! (retry #{reloadCount})");
+        ReloadCurrentScene();
+        restartRoutine = null;
+    }
+
+    private void ReloadCurrentScene()
+    {
         Scene currentScene = SceneManager.GetActiveScene();
         SceneManager.LoadScene(currentScene.name);
-        restartRoutine = null;
+    }
+
+    private void ResetRunCounters()
+    {
+        deathCount = 0;
+        reloadCount = 0;
     }
 }
